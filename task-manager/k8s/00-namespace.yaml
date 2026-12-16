@@ -1,0 +1,8 @@
+# ==========================================================
+# Namespace = "ห้อง" แยกของระบบ Task Manager ออกจากของอื่นใน cluster
+# ลบทั้งระบบทีเดียวได้ด้วย: kubectl delete namespace task-manager
+# ==========================================================
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: task-manager

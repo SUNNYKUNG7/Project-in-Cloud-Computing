@@ -1,0 +1,118 @@
+# ==========================================================
+# Data Tier: MySQL 8
+#   ConfigMap  db-init  = สคริปต์สร้างตาราง (init.sql) รันครั้งแรกที่ DB ว่าง
+#   PVC        mysql-data = ดิสก์ถาวร: pod ตาย/ถูกลบ ข้อมูลไม่หาย
+#   Deployment mysql    = รัน MySQL 1 ตัว (strategy Recreate กัน 2 ตัวแย่งดิสก์เดียวกัน)
+#   Service    mysql    = ชื่อที่ backend ใช้ต่อ (DB_HOST=mysql)
+# ==========================================================
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: db-init
+  namespace: task-manager
+data:
+  init.sql: |
+    -- ==========================================================
+    -- Data Tier: สร้างตาราง Users และ Tasks (รันอัตโนมัติครั้งแรกที่ MySQL เริ่ม)
+    -- ความสัมพันธ์: Users 1 : N Tasks
+    -- ==========================================================
+    SET NAMES utf8mb4;
+
+    CREATE TABLE IF NOT EXISTS Users (
+      UserID     INT AUTO_INCREMENT PRIMARY KEY,
+      FullName   VARCHAR(100) NOT NULL,
+      Email      VARCHAR(150) NOT NULL UNIQUE,
+      Password   VARCHAR(255) NOT NULL,                     -- เก็บแบบ bcrypt hash
+      Role       ENUM('User','Admin') NOT NULL DEFAULT 'User',
+      CreatedAt  DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+    CREATE TABLE IF NOT EXISTS Tasks (
+      TaskID      INT AUTO_INCREMENT PRIMARY KEY,
+      UserID      INT NOT NULL,
+      Title       VARCHAR(200) NOT NULL,
+      Description TEXT,
+      DueDate     DATE NULL,
+      Status      ENUM('To Do','Doing','Done') NOT NULL DEFAULT 'To Do',
+      CreatedAt   DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      UpdatedAt   DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+      CONSTRAINT fk_tasks_user FOREIGN KEY (UserID)
+        REFERENCES Users(UserID) ON DELETE CASCADE,         -- ลบผู้ใช้ งานของเขาหายตาม
+      INDEX idx_tasks_user_status (UserID, Status),
+      INDEX idx_tasks_user_due (UserID, DueDate)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: mysql-data
+  namespace: task-manager
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mysql
+  namespace: task-manager
+  labels: { app: mysql, tier: data }
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels: { app: mysql }
+  template:
+    metadata:
+      labels: { app: mysql, tier: data }
+    spec:
+      containers:
+        - name: mysql
+          image: mysql:8.0
+          args:
+            - --character-set-server=utf8mb4
+            - --collation-server=utf8mb4_unicode_ci
+            - --max-connections=300
+          envFrom:
+            - secretRef:
+                name: app-secret          # MYSQL_ROOT_PASSWORD / MYSQL_DATABASE / MYSQL_USER / MYSQL_PASSWORD
+          env:
+            - name: TZ
+              value: Asia/Bangkok
+          ports:
+            - containerPort: 3306
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/mysql
+            - name: init
+              mountPath: /docker-entrypoint-initdb.d
+          # พร้อมรับงานเมื่อ ping ผ่าน
+          readinessProbe:
+            exec:
+              command: ["sh", "-c", "mysqladmin ping -h 127.0.0.1 -uroot -p\"$MYSQL_ROOT_PASSWORD\""]
+            initialDelaySeconds: 10
+            periodSeconds: 5
+          resources:
+            requests: { cpu: 250m, memory: 512Mi }
+            limits:   { memory: 1Gi }
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: mysql-data
+        - name: init
+          configMap:
+            name: db-init
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mysql
+  namespace: task-manager
+spec:
+  selector: { app: mysql }
+  ports:
+    - port: 3306
+      targetPort: 3306

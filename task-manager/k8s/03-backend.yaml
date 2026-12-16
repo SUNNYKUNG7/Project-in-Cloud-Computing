@@ -1,0 +1,66 @@
+# ==========================================================
+# Application Tier: Node.js + Express
+#   Deployment backend = รัน 2 pod (แทน web1/web2 ใน Docker Compose)
+#   Service    backend = ชื่อกลาง "backend" — K8s กระจายคำขอไปทุก pod ที่พร้อมให้เอง
+# ชื่อ pod จะโชว์ใน header X-Backend (เช่น backend-7c9f...-abcde)
+# ==========================================================
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: backend
+  namespace: task-manager
+  labels: { app: backend, tier: application }
+spec:
+  replicas: 2
+  selector:
+    matchLabels: { app: backend }
+  template:
+    metadata:
+      labels: { app: backend, tier: application }
+    spec:
+      containers:
+        - name: backend
+          image: tm-backend:1.0
+          imagePullPolicy: Never       # ใช้ image ที่ build ไว้ในเครื่อง ไม่ไปดึงจากอินเทอร์เน็ต
+          envFrom:
+            - secretRef:
+                name: app-secret       # DB_NAME / DB_USER / DB_PASSWORD / JWT_SECRET / ADMIN_*
+          env:
+            - name: PORT
+              value: "3000"
+            - name: DB_HOST
+              value: mysql             # ชื่อ Service ของ MySQL
+            - name: DB_PORT
+              value: "3306"
+            - name: TZ
+              value: Asia/Bangkok
+          ports:
+            - containerPort: 3000
+          # รอ backend เปิดพอร์ตได้ภายใน 2 นาที (ช่วงรอ DB ตอนเริ่มครั้งแรก)
+          startupProbe:
+            tcpSocket: { port: 3000 }
+            periodSeconds: 5
+            failureThreshold: 24
+          # ค้าง/ตาย → K8s restart ให้เอง (self-healing)
+          livenessProbe:
+            tcpSocket: { port: 3000 }
+            periodSeconds: 10
+          # พร้อมรับงานเมื่อ /api/health ตอบ 200 (ต่อ DB ได้) — ไม่พร้อม = ไม่ถูกส่งงานให้
+          readinessProbe:
+            httpGet: { path: /api/health, port: 3000 }
+            periodSeconds: 5
+          # จำกัด CPU เหมือน BACKEND_CPUS=0.25 ใน Compose (requests จำเป็นสำหรับ HPA)
+          resources:
+            requests: { cpu: 100m, memory: 128Mi }
+            limits:   { cpu: 250m, memory: 256Mi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: backend
+  namespace: task-manager
+spec:
+  selector: { app: backend }
+  ports:
+    - port: 3000
+      targetPort: 3000
