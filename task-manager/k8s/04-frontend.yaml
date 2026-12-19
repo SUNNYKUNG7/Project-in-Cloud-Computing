@@ -90,9 +90,8 @@ metadata:
   name: frontend
   namespace: task-manager
 spec:
-  type: NodePort
+  type: ClusterIP
   selector: { app: frontend }
   ports:
     - port: 80
       targetPort: 80
-      nodePort: 30080

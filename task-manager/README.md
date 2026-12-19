@@ -163,3 +163,26 @@ docker run --rm --network task-manager_default -v "${PWD}/loadtest:/scripts" -e 
 | 2web-900 | 2 | 900 | | | | |
 
 วิธีอ่าน: ถ้า throughput ค้างต่ำกว่า RATE และ p95 พุ่ง = เครื่องนั้นถึงเพดาน (คอขวด) · เพิ่ม web2 แล้ว p95 ลด/throughput ขึ้น = Scale Out ช่วย · ถ้าเพิ่มแล้วไม่ดีขึ้น คอขวดอาจย้ายไปที่ db
+
+
+
+## อัปเดตล่าสุด
+
+### Edge cache (ทดสอบแล้ว)
+ทดสอบ 5 ขั้นผ่านทั้งหมด: MISS → HIT (ต้นทางถูกเรียกครั้งเดียว) → EXPIRED (หลัง 30 วินาที) → STALE (ปิดต้นทางแล้วไฟล์ css/js ยังตอบได้) → 504 (ไฟล์ที่ไม่เคยเก็บ)
+หน้า HTML และ /api ไม่ cache จึงใช้ไม่ได้ตอนต้นทางล่ม
+
+### เปลี่ยนจาก NodePort 30080 เป็น Ingress (Traefik)
+- แก้ `k8s/04-frontend.yaml`: Service `frontend` เป็น `ClusterIP`
+- เพิ่ม `k8s/05-ingress.yaml`
+
+ติดตั้งและใช้งาน:
+
+```bash
+helm repo add traefik https://traefik.github.io/charts
+helm repo update
+helm install traefik traefik/traefik -n traefik --create-namespace
+kubectl apply -f k8s/
+```
+
+เปิดเว็บที่ http://localhost (ไม่ใช้พอร์ต 30080 แล้ว)
