@@ -1,0 +1,51 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: k6-script
+  namespace: task-manager
+data:
+  load.js: |
+    import http from 'k6/http';
+    import { check } from 'k6';
+    export const options = {
+      stages: [
+        { duration: '30s', target: 20 },
+        { duration: '3m', target: 20 },
+        { duration: '30s', target: 0 },
+      ],
+    };
+    export default function () {
+      const res = http.post(
+        `${__ENV.BASE_URL}${__ENV.LOGIN_PATH}`,
+        JSON.stringify({ email: __ENV.EMAIL, password: __ENV.PASSWORD }),
+        { headers: { 'Content-Type': 'application/json' } }
+      );
+      check(res, { 'status 200': (r) => r.status === 200 });
+    }
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: k6-load
+  namespace: task-manager
+spec:
+  backoffLimit: 0
+  ttlSecondsAfterFinished: 900
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: k6
+          image: grafana/k6:latest
+          args: ["run", "/scripts/load.js"]
+          env:
+            - { name: BASE_URL, value: "http://backend:3000" }
+            - { name: LOGIN_PATH, value: "/api/auth/login" }
+            - { name: EMAIL, value: "admin@example.com" }
+            - { name: PASSWORD, value: "admin1234" }
+          volumeMounts:
+            - { name: script, mountPath: /scripts }
+      volumes:
+        - name: script
+          configMap:
+            name: k6-script
