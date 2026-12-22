@@ -186,3 +186,69 @@ kubectl apply -f k8s/
 ```
 
 เปิดเว็บที่ http://localhost (ไม่ใช้พอร์ต 30080 แล้ว)
+
+## Rollout / Rollback (ทดสอบแล้ว)
+
+ทดสอบอัปเดต backend จาก `tm-backend:1.0` เป็น `2.0` แล้วจำลองเวอร์ชันพัง และย้อนกลับ
+(`2.0` สร้างด้วย `docker tag` จาก 1.0 เป็น image เดียวกัน ใช้พิสูจน์กลไกอัปเดตและย้อนกลับ ไม่ได้เปลี่ยนโค้ด)
+
+```bash
+docker tag tm-backend:1.0 tm-backend:2.0
+kubectl annotate deployment/backend -n task-manager kubernetes.io/change-cause="v1.0 baseline" --overwrite
+kubectl set image deployment/backend backend=tm-backend:2.0 -n task-manager
+kubectl annotate deployment/backend -n task-manager kubernetes.io/change-cause="update to v2.0" --overwrite
+kubectl rollout status deployment/backend -n task-manager
+
+# จำลองเวอร์ชันพัง (image ที่ไม่มีอยู่)
+kubectl set image deployment/backend backend=tm-backend:broken -n task-manager
+kubectl annotate deployment/backend -n task-manager kubernetes.io/change-cause="bad version (broken)" --overwrite
+
+# ย้อนกลับ
+kubectl rollout undo deployment/backend -n task-manager
+kubectl rollout history deployment/backend -n task-manager
+```
+
+ผลที่ได้:
+- อัปเดตเป็น 2.0 สำเร็จ (Kubernetes ทยอยเปลี่ยน pod ทีละตัว)
+- เวอร์ชันพัง: pod ใหม่ไม่พร้อม (0/1) จึงไม่ถูกส่งงาน ส่วน pod เดิม 2 ตัวยัง Running ผู้ใช้ไม่เสียบริการ
+- หลัง `rollout undo` image กลับเป็น `tm-backend:2.0` (เวอร์ชันที่ดีล่าสุด) และ history มี change-cause ครบ
+
+ข้อควรระวัง: `kubectl set image` และ `rollout undo` แก้เฉพาะใน cluster ไฟล์ `k8s/03-backend.yaml` ยังเขียน `tm-backend:1.0`
+ถ้าสั่ง `kubectl apply -f k8s/` ซ้ำ Deployment จะกลับเป็น 1.0
+
+## Autoscaling (HPA) (ทดสอบแล้ว)
+
+HPA ปรับจำนวน pod ของ backend ตาม CPU (ไฟล์ `k8s/06-hpa.yaml`): ขั้นต่ำ 2 สูงสุด 5 pod เมื่อ CPU เฉลี่ยเกิน 50% ของ requests (100m)
+
+เตรียม: ต้องมี metrics-server (Docker Desktop ไม่มีมาให้) ตรวจด้วย `kubectl top pods -n task-manager`
+ถ้ายังไม่ขึ้นตัวเลข ให้ติดตั้ง
+
+```bash
+kubectl apply -f https://github.com/kubernetes-sigs/metrics-server/releases/latest/download/components.yaml
+kubectl patch deployment metrics-server -n kube-system --type=json -p='[{"op":"add","path":"/spec/template/spec/containers/0/args/-","value":"--kubelet-insecure-tls"}]'
+```
+
+ใช้งานและทดสอบ:
+
+```bash
+kubectl apply -f k8s/06-hpa.yaml
+kubectl get hpa -n task-manager
+
+# ยิงโหลดด้วย k6 (รันเป็น Job ใน cluster) ยิง POST /api/auth/login 20 ผู้ใช้จำลอง นาน 4 นาที
+# ใช้บัญชีทดสอบ admin@example.com ที่ตั้งไว้ใน Secret
+kubectl apply -f loadtest/k6-job.yaml
+kubectl logs -f job/k6-load -n task-manager
+
+# ดูจำนวน pod เพิ่ม/ลด (เปิดอีกหน้าต่างระหว่างยิง)
+kubectl get hpa -n task-manager -w
+
+# เสร็จแล้วลบ Job
+kubectl delete job k6-load -n task-manager
+```
+
+ผลที่ได้:
+- k6: ผ่าน 1,081 คำขอ (100% ได้ 200) เวลาตอบเฉลี่ย 3.92 วินาที p95 5.48 วินาที
+- HPA ขยาย 2 → 4 → 5 pod ตอนโหลดสูง แล้วลดกลับเป็น 2 หลังหยุดโหลดราว 5 นาที
+- ยังช้าเพราะ bcrypt ของ login ใช้ CPU มาก และ limit ของ pod อยู่ที่ 250m
+
+ข้อควรระวัง: `k8s/03-backend.yaml` ยังเขียน `replicas: 2` ถ้าสั่ง `kubectl apply -f k8s/` ระหว่างยิงโหลด จำนวน pod จะถูกรีเซ็ตเป็น 2 ชั่วคราว
